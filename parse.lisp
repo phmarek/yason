@@ -7,7 +7,7 @@
 
 (in-package :yason)
 
-(defconstant +default-string-length+ 20
+(defconstant +default-string-length+ 100
   "Default length of strings that are created while reading json input.")
 
 (declaim (type symbol true))
@@ -43,6 +43,7 @@
 
 (defun make-adjustable-string ()
   "Return an adjustable empty string, usable as a buffer for parsing strings and numbers."
+  (declare (optimize (speed 3) (debug 1) (safety 1)))
   (make-array +default-string-length+
               :adjustable t :fill-pointer 0 :element-type 'character))
 
@@ -81,6 +82,7 @@
         (code-char char-code))))
 
 (defun parse-string (input)
+  (declare (optimize (speed 3) (debug 1) (safety 1)))
   (let ((output (make-adjustable-string)))
     (labels ((outc (c)
                (vector-push-extend c output))
@@ -92,12 +94,13 @@
              (string-quoted (equal starting-symbol #\")))
         (unless string-quoted
           (outc starting-symbol))
-        (loop
+        (loop for c = (peek)
+              do
           (cond
-            ((eql (peek) #\")
+            ((eql c #\")
              (next)
              (return-from parse-string output))
-            ((eql (peek) #\\)
+            ((eql c #\\)
              (next)
              (ecase (next)
                (#\" (outc #\"))
@@ -128,10 +131,22 @@
 (defun whitespace-p (char)
   (member char '(#\Space #\Newline #\Tab #\Linefeed #\Return)))
 
-(defun skip-whitespace (input)
+(defun skip-whitespaceOLD (input)
+  (declare (optimize (speed 3) (debug 1) (safety 1)))
+  (check-type input stream)
   (loop for c = (peek-char nil input nil nil)
      while (and c (whitespace-p c))
      do (read-char input)))
+
+(defun skip-whitespace (input)
+  (declare (optimize (speed 3) (debug 1) (safety 1)))
+  (check-type input stream)
+  (loop for c = (read-char input nil nil)
+        while (and c (whitespace-p c))
+        finally (progn
+                  (when c
+                    (unread-char c input))
+                  (return c))))
 
 (defun peek-char-skipping-whitespace (input &optional (eof-error-p t))
   (skip-whitespace input)
@@ -260,7 +275,9 @@
                                  *parse-object-as*)))
       ;; end of backward compatibility code
       (check-type *parse-object-as* (member :hash-table :alist :plist))
-      (ecase (peek-char-skipping-whitespace input)
+      (ecase (peek-char-skipping-whitespace input nil)
+        (nil
+          nil)
         (#\"
          (parse-string input))
         ((#\- #\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)
