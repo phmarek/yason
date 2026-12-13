@@ -77,6 +77,9 @@
         ;; Non-BMP characters must be escaped as a UTF-16 surrogate pair.
         ((<= #x010000 (unicode-code char) #x10FFFF)
          (write-surrogate-pair-escape (unicode-code char) stream))
+        ;; A lone surrogate has no UTF-8 form: escape it, as JSON.stringify does.
+        ((<= #xD800 (unicode-code char) #xDFFF)
+         (format stream "\\u~4,'0X" (unicode-code char)))
         (t (write-char char stream))))))
 
 #+(or cmucl dotcl)
@@ -100,6 +103,9 @@
                (+ #x10000 (ash (- code #xD800) 10) (- next #xDC00))
                stream)
               (setf skip t))
+             ;; A lone surrogate has no UTF-8 form: escape it, as JSON.stringify does.
+             ((<= #xD800 code #xDFFF)
+              (format stream "\\u~4,'0X" code))
              (t (write-char char stream)))))
 
 (defmethod encode ((string string) &optional (stream *json-output*))

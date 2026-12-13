@@ -57,33 +57,49 @@
     (values (read-from-string buffer))))
 
 (defun parse-unicode-escape (input)
-  (let ((char-code (let ((buffer (make-string 4)))
-                     (read-sequence buffer input)
-                     (parse-integer buffer :radix 16))))
-    (if (and (>= char-code #xd800)
-             (<= char-code #xdbff))
-        (let ((buffer (make-string 6)))
-          (read-sequence buffer input)
-          (when (not (string= buffer "\\u" :end1 2))
-            (error "Lead Surrogate without Tail Surrogate"))
-          (let ((tail-code (parse-integer buffer :radix 16 :start 2)))
-            (when (not (and (>= tail-code #xdc00)
-                            (<= tail-code #xdfff)))
-              (error "Lead Surrogate without Tail Surrogate"))
-	    #-(or cmucl dotcl)
-            (code-char (+ #x010000
-                          (ash (- char-code #xd800) 10)
-                          (- tail-code #xdc00)))
-	    ;; Cmucl and dotcl strings use utf-16 encoding.  Just return
-	    ;; the two surrogate chars as is.
-	    #+(or cmucl dotcl)
-	    (values (code-char char-code) (code-char tail-code))))
-        (code-char char-code))))
+  "Read the four hex digits of a \\uXXXX escape and return their code."
+  (let ((buffer (make-string 4)))
+    (read-sequence buffer input)
+    (parse-integer buffer :radix 16)))
+
+(defun lone-surrogate-char (code)
+  "The character for CODE; U+FFFD where the Lisp has no such character
+(a lone surrogate on some implementations)."
+  (or (code-char code) (code-char #xfffd)))
 
 (defun parse-string (input)
-  (let ((output (make-adjustable-string)))
-    (labels ((outc (c)
+  (let ((output (make-adjustable-string))
+        ;; Lead surrogate code waiting for its tail.
+        (lead nil))
+    (labels ((flush ()
+               ;; A lead surrogate without a tail keeps its own code
+               ;; point, as JavaScript's JSON.parse does.
+               (when lead
+                 (vector-push-extend (lone-surrogate-char lead) output)
+                 (setf lead nil)))
+             (outc (c)
+               (flush)
                (vector-push-extend c output))
+             (outu (code)
+               (cond
+                 ((and lead (<= #xdc00 code #xdfff))
+                  #-(or cmucl dotcl)
+                  (vector-push-extend (code-char (+ #x010000
+                                                    (ash (- lead #xd800) 10)
+                                                    (- code #xdc00)))
+                                      output)
+                  ;; Cmucl and dotcl strings use utf-16 encoding.  Keep
+                  ;; the two surrogate chars as is.
+                  #+(or cmucl dotcl)
+                  (progn
+                    (vector-push-extend (code-char lead) output)
+                    (vector-push-extend (code-char code) output))
+                  (setf lead nil))
+                 ((<= #xd800 code #xdbff)
+                  (flush)
+                  (setf lead code))
+                 (t
+                  (outc (lone-surrogate-char code)))))
              (next ()
                (read-char input))
              (peek ()
@@ -96,6 +112,7 @@
           (cond
             ((eql (peek) #\")
              (next)
+             (flush)
              (return-from parse-string output))
             ((eql (peek) #\\)
              (next)
@@ -108,19 +125,11 @@
                (#\n (outc #\Newline))
                (#\r (outc #\Return))
                (#\t (outc #\Tab))
-               (#\u
-		#-(or cmucl dotcl)
-		(outc (parse-unicode-escape input))
-		#+(or cmucl dotcl)
-		(multiple-value-bind (char tail)
-		    (parse-unicode-escape input)
-		  (outc char)
-		  ;; Output the surrogate as is for cmucl.
-		  (when tail
-		    (outc tail))))))
+               (#\u (outu (parse-unicode-escape input)))))
             ((and (or (whitespace-p (peek))
                       (eql (peek) #\:))
                   (not string-quoted))
+             (flush)
              (return-from parse-string output))
             (t
              (outc (next)))))))))
