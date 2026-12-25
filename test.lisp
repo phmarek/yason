@@ -264,8 +264,8 @@
 (deftest :yason "duplicate-key"
   (test-condition (yason:parse "{\"a\":1,\"a\":2}")
                   'yason::duplicate-key)
-  (test-condition (yason:parse "{\"a\":1,\"a\\ud800\":2}")
-                  'error))
+  ;; A lone surrogate keeps its code point, so these are two keys.
+  (test-equal 2 (hash-table-count (yason:parse "{\"a\":1,\"a\\ud800\":2}"))))
 
 (deftest :yason "surrogate"
   ;; Cmucl uses utf-16 strings, so the result has the surrogate pair
@@ -275,6 +275,34 @@
 	      #+(or cmucl dotcl)
 	      (list (char-code #\a) #xd834 #xdd1e (char-code #\b))
 	      (map 'list #'char-code (yason:parse "\"a\\ud834\\udd1eb\""))))
+
+(deftest :yason "lone-surrogate"
+  ;; A surrogate escape that is not half of a pair keeps its code
+  ;; point, as JSON.parse does (U+FFFD where CODE-CHAR has none).
+  (flet ((codes (json)
+           (map 'list #'char-code (yason:parse json)))
+         (expect (&rest codes)
+           (mapcar (lambda (code)
+                     (char-code (or (code-char code) (code-char #xfffd))))
+                   codes)))
+    (test-equal (expect #x61 #xd83d #x2e) (codes "\"a\\ud83d.\""))
+    (test-equal (expect #xd800) (codes "\"\\ud800\""))
+    (test-equal (expect #xd800 #x0a) (codes "\"\\ud800\\n\""))
+    (test-equal (expect #xd800 #x22) (codes "\"\\ud800\\\"\""))
+    (test-equal (expect #xd800 #xd800) (codes "\"\\ud800\\ud800\""))
+    (test-equal (expect #xdc00 #x41) (codes "\"\\udc00\\u0041\""))
+    (test-equal (expect #xdd1e #xd834) (codes "\"\\udd1e\\ud834\""))
+    #-(or cmucl dotcl)
+    (test-equal (expect #xd800 #x1d11e) (codes "\"\\ud800\\ud834\\udd1e\""))))
+
+(deftest :yason "stream-encode.lone-surrogate"
+  ;; No UTF-8 form: written as \uXXXX, as JSON.stringify does.
+  (let ((lead (code-char #xd83d))
+        (tail (code-char #xdc00)))
+    (when (and lead tail)
+      (test-equal "\"a\\uD83D.\\uDC00\""
+                  (with-output-to-string (s)
+                    (yason:encode (format nil "a~C.~C" lead tail) s))))))
 
 (deftest :yason "booleans-as-symbols"
   (let ((yason:*parse-json-booleans-as-symbols* t))
